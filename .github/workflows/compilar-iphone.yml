@@ -19,7 +19,7 @@ on:
 jobs:
   ipa:
     runs-on: ${{ inputs.maquina }}
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Copiar o código
@@ -37,10 +37,15 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Instalar o MAUI para iOS
-        run: dotnet workload install maui-ios
+        run: |
+          dotnet workload install maui-ios
+          dotnet workload update || true
+          dotnet workload list
 
       - name: Escolher o Xcode que o .NET pede
         run: |
+          echo "XCODE_OMISSAO=$(xcode-select -p)" >> "$GITHUB_ENV"
+          echo "Xcode por omissão: $(xcode-select -p)"
           DOTNET_DIR="${DOTNET_ROOT:-$(dirname "$(realpath "$(command -v dotnet)")")}"
           PACOTE=$(ls -d "$DOTNET_DIR"/packs/Microsoft.iOS.Sdk.net10.0_* 2>/dev/null | sort -V | tail -1)
           QUER=$(basename "$PACOTE" | sed 's/.*_//')
@@ -49,11 +54,12 @@ jobs:
           echo "Xcode disponíveis nesta máquina:"
           ls -d /Applications/Xcode*.app
           ESCOLHA=$(ls -d /Applications/Xcode_${QUER}*.app 2>/dev/null | sort -V | head -1)
-          if [ -n "$QUER" ] && [ -n "$ESCOLHA" ]; then
+          DEV="$ESCOLHA/Contents/Developer/Platforms"
+          if [ -n "$QUER" ] && [ -n "$ESCOLHA" ] && [ -d "$DEV/MacOSX.platform/Developer/SDKs/MacOSX.sdk" ] && [ -d "$DEV/iPhoneOS.platform" ]; then
             sudo xcode-select -s "$ESCOLHA/Contents/Developer"
             echo "VALIDAR_XCODE=true" >> "$GITHUB_ENV"
           else
-            echo "::warning::Não há o Xcode $QUER nesta máquina. Usa-se o Xcode por omissão e desliga-se a verificação da versão."
+            echo "::warning::Não há o Xcode $QUER completo nesta máquina. Usa-se o Xcode por omissão e desliga-se a verificação da versão."
             echo "VALIDAR_XCODE=false" >> "$GITHUB_ENV"
           fi
           xcodebuild -version
@@ -61,13 +67,23 @@ jobs:
       - name: Compilar a app (sem assinatura)
         run: |
           PROJETO=$(find . -name "SupervisaoMisturadorApp.csproj" -not -path "*/bin/*" -not -path "*/obj/*" | head -1)
+          PASTA=$(dirname "$PROJETO")
           echo "Projeto: $PROJETO"
-          dotnet build "$PROJETO" -c Release \
-            -p:TargetFrameworks=net10.0-ios -f net10.0-ios \
-            -p:RuntimeIdentifier=ios-arm64 \
-            -p:EnableCodeSigning=false \
-            -p:ValidateXcodeVersion=$VALIDAR_XCODE
-          echo "PASTA_PROJETO=$(dirname "$PROJETO")" >> "$GITHUB_ENV"
+          echo "PASTA_PROJETO=$PASTA" >> "$GITHUB_ENV"
+          compilar() {
+            dotnet build "$PROJETO" -c Release \
+              -p:TargetFrameworks=net10.0-ios -f net10.0-ios \
+              -p:RuntimeIdentifier=ios-arm64 \
+              -p:EnableCodeSigning=false \
+              -p:ValidateXcodeVersion=$1
+          }
+          if ! compilar "$VALIDAR_XCODE"; then
+            echo "::warning::A compilação falhou. Tento outra vez com o Xcode por omissão da máquina."
+            sudo xcode-select -s "$XCODE_OMISSAO"
+            xcodebuild -version
+            rm -rf "$PASTA/bin" "$PASTA/obj"
+            compilar false
+          fi
 
       - name: Criar o ficheiro .ipa
         run: |
