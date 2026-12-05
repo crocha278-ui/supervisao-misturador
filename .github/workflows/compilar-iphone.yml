@@ -25,9 +25,10 @@ jobs:
       - name: Copiar o código
         uses: actions/checkout@v4
 
-      - name: Descompactar o projeto (se foi enviado em ZIP)
+      - name: Descompactar o projeto
         run: |
           if [ -f SupervisaoMisturadorApp.zip ]; then unzip -q -o SupervisaoMisturadorApp.zip; fi
+          if [ -f projeto.tar.xz ]; then tar -xJf projeto.tar.xz; fi
           ls
 
       - name: Instalar o .NET 10
