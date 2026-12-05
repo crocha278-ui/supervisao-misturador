@@ -1,0 +1,86 @@
+# Compila a app para iPhone num Mac do GitHub e entrega o ficheiro .ipa (sem assinatura).
+# Depois instala-se no iPhone com o Sideloadly, no Windows, com o Apple ID.
+# Para correr: separador Actions → "Compilar app iPhone" → Run workflow.
+
+name: Compilar app iPhone
+
+on:
+  workflow_dispatch:
+    inputs:
+      maquina:
+        description: 'Mac do GitHub (se ficar muito tempo à espera, escolhe outro)'
+        type: choice
+        options:
+          - macos-26
+          - macos-latest
+          - macos-15
+        default: macos-26
+
+jobs:
+  ipa:
+    runs-on: ${{ inputs.maquina }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Copiar o código
+        uses: actions/checkout@v4
+
+      - name: Descompactar o projeto (se foi enviado em ZIP)
+        run: |
+          if [ -f SupervisaoMisturadorApp.zip ]; then unzip -q -o SupervisaoMisturadorApp.zip; fi
+          ls
+
+      - name: Instalar o .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Instalar o MAUI para iOS
+        run: dotnet workload install maui-ios
+
+      - name: Escolher o Xcode que o .NET pede
+        run: |
+          DOTNET_DIR="${DOTNET_ROOT:-$(dirname "$(realpath "$(command -v dotnet)")")}"
+          PACOTE=$(ls -d "$DOTNET_DIR"/packs/Microsoft.iOS.Sdk.net10.0_* 2>/dev/null | sort -V | tail -1)
+          QUER=$(basename "$PACOTE" | sed 's/.*_//')
+          echo "Pacote iOS: $PACOTE"
+          echo "O .NET pede o Xcode $QUER"
+          echo "Xcode disponíveis nesta máquina:"
+          ls -d /Applications/Xcode*.app
+          ESCOLHA=$(ls -d /Applications/Xcode_${QUER}*.app 2>/dev/null | sort -V | head -1)
+          if [ -n "$QUER" ] && [ -n "$ESCOLHA" ]; then
+            sudo xcode-select -s "$ESCOLHA/Contents/Developer"
+            echo "VALIDAR_XCODE=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Não há o Xcode $QUER nesta máquina. Usa-se o Xcode por omissão e desliga-se a verificação da versão."
+            echo "VALIDAR_XCODE=false" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+
+      - name: Compilar a app (sem assinatura)
+        run: |
+          PROJETO=$(find . -name "SupervisaoMisturadorApp.csproj" -not -path "*/bin/*" -not -path "*/obj/*" | head -1)
+          echo "Projeto: $PROJETO"
+          dotnet build "$PROJETO" -c Release \
+            -p:TargetFrameworks=net10.0-ios -f net10.0-ios \
+            -p:RuntimeIdentifier=ios-arm64 \
+            -p:EnableCodeSigning=false \
+            -p:ValidateXcodeVersion=$VALIDAR_XCODE
+          echo "PASTA_PROJETO=$(dirname "$PROJETO")" >> "$GITHUB_ENV"
+
+      - name: Criar o ficheiro .ipa
+        run: |
+          APP=$(find "$PASTA_PROJETO/bin/Release" -type d -name "*.app" | head -1)
+          if [ -z "$APP" ]; then echo "::error::Não encontrei a app compilada."; exit 1; fi
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry SupervisaoMisturador.ipa Payload
+          ls -lh SupervisaoMisturador.ipa
+
+      - name: Guardar o ficheiro .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: SupervisaoMisturador-iPhone
+          path: SupervisaoMisturador.ipa
+          retention-days: 30
